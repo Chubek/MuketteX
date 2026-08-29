@@ -39,4 +39,21 @@ int mx_document_write_plain(const MxDocument *doc, FILE *out);
 
 int mx_terminal_run(MxDocument *doc, const char *name);
 
+/*
+ * Expand shell-style path patterns using the bundled globpp library.
+ * The returned array and each string are heap allocated and must be released
+ * with mx_glob_free_paths(). A pattern with no wildcard characters is
+ * preserved even when the path does not exist, so the caller can report the
+ * usual fopen() error for literal paths.
+ */
+#ifdef __cplusplus
+extern "C" {
+#endif
+int mx_glob_expand_paths(int count, const char *const *patterns,
+                         char ***paths, int *path_count);
+void mx_glob_free_paths(char **paths, int path_count);
+#ifdef __cplusplus
+}
+#endif
+
 #endif

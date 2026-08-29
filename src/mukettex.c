@@ -13,7 +13,7 @@
 static void
 usage(FILE *out)
 {
-    fputs("usage: mukettex [-p] [-w width] [file|-]\n"
+    fputs("usage: mukettex [-p] [-w width] [file|pattern|-]...\n"
           "       mukettex -h\n", out);
 }
 
@@ -57,19 +57,52 @@ read_stream(FILE *stream, char **buffer, size_t *length)
     return 0;
 }
 
+static int
+append_buffer(char **buffer, size_t *length, size_t *capacity,
+              const char *data, size_t data_length)
+{
+    size_t needed;
+    char *grown;
+
+    if (data_length > SIZE_MAX - *length - 1) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    needed = *length + data_length + 1;
+    if (needed > *capacity) {
+        size_t next = *capacity;
+        while (next < needed) {
+            if (next > SIZE_MAX / 2) {
+                next = needed;
+                break;
+            }
+            next *= 2;
+        }
+        grown = realloc(*buffer, next);
+        if (grown == NULL)
+            return -1;
+        *buffer = grown;
+        *capacity = next;
+    }
+    memcpy(*buffer + *length, data, data_length);
+    *length += data_length;
+    (*buffer)[*length] = '\0';
+    return 0;
+}
+
 int
 main(int argc, char **argv)
 {
-    const char *path = NULL;
     const char *name = "<stdin>";
-    char *source;
+    char *source = NULL;
     char *end;
-    size_t source_len;
+    size_t source_len = 0, source_capacity = 1;
     long width = 80;
-    FILE *stream = stdin;
     MxDocument doc;
     bool plain = false;
     int option, status = EXIT_FAILURE;
+    char **paths = NULL;
+    int path_count = 0;
 
     setlocale(LC_CTYPE, "");
     while ((option = getopt(argc, argv, "hpw:")) != -1) {
@@ -93,29 +126,85 @@ main(int argc, char **argv)
             return EXIT_FAILURE;
         }
     }
-    if (optind < argc) {
-        path = argv[optind++];
-        if (optind != argc) {
-            usage(stderr);
-            return EXIT_FAILURE;
-        }
-    }
-    if (path != NULL && strcmp(path, "-") != 0) {
-        stream = fopen(path, "rb");
-        if (stream == NULL) {
-            fprintf(stderr, "mukettex: %s: %s\n", path, strerror(errno));
-            return EXIT_FAILURE;
-        }
-        name = path;
-    }
-    if (read_stream(stream, &source, &source_len) != 0) {
-        fprintf(stderr, "mukettex: %s: %s\n", name, strerror(errno));
-        if (stream != stdin)
-            fclose(stream);
+    if (optind < argc &&
+        mx_glob_expand_paths(argc - optind,
+                             (const char *const *)(argv + optind),
+                             &paths, &path_count) != 0) {
+        fputs("mukettex: unable to expand file patterns\n", stderr);
         return EXIT_FAILURE;
     }
-    if (stream != stdin)
-        fclose(stream);
+    if (optind < argc && path_count == 0) {
+        fprintf(stderr, "mukettex: %s: no matches\n", argv[optind]);
+        return EXIT_FAILURE;
+    }
+    if (path_count == 0) {
+        char *part;
+        size_t part_len;
+        if (read_stream(stdin, &part, &part_len) != 0) {
+            fprintf(stderr, "mukettex: %s: %s\n", name, strerror(errno));
+            return EXIT_FAILURE;
+        }
+        source = malloc(part_len + 1);
+        if (source == NULL) {
+            free(part);
+            fputs("mukettex: out of memory\n", stderr);
+            return EXIT_FAILURE;
+        }
+        memcpy(source, part, part_len + 1);
+        source_len = part_len;
+        source_capacity = part_len + 1;
+        free(part);
+    } else {
+        int i;
+        name = path_count == 1 ? paths[0] : "<multiple files>";
+        for (i = 0; i < path_count; ++i) {
+            FILE *stream;
+            char *part;
+            size_t part_len;
+
+            if (strcmp(paths[i], "-") == 0) {
+                stream = stdin;
+            } else {
+                stream = fopen(paths[i], "rb");
+                if (stream == NULL) {
+                    fprintf(stderr, "mukettex: %s: %s\n", paths[i],
+                            strerror(errno));
+                    mx_glob_free_paths(paths, path_count);
+                    free(source);
+                    return EXIT_FAILURE;
+                }
+            }
+            if (read_stream(stream, &part, &part_len) != 0) {
+                fprintf(stderr, "mukettex: %s: %s\n", paths[i],
+                        strerror(errno));
+                if (stream != stdin)
+                    fclose(stream);
+                mx_glob_free_paths(paths, path_count);
+                free(source);
+                return EXIT_FAILURE;
+            }
+            if (stream != stdin)
+                fclose(stream);
+            if (i > 0 && append_buffer(&source, &source_len, &source_capacity,
+                                       "\n\n", 2) != 0) {
+                free(part);
+                mx_glob_free_paths(paths, path_count);
+                free(source);
+                fputs("mukettex: out of memory\n", stderr);
+                return EXIT_FAILURE;
+            }
+            if (append_buffer(&source, &source_len, &source_capacity, part,
+                              part_len) != 0) {
+                free(part);
+                mx_glob_free_paths(paths, path_count);
+                free(source);
+                fputs("mukettex: out of memory\n", stderr);
+                return EXIT_FAILURE;
+            }
+            free(part);
+        }
+        mx_glob_free_paths(paths, path_count);
+    }
 
     mx_document_init(&doc, source, source_len);
     if (plain || !isatty(STDOUT_FILENO)) {
